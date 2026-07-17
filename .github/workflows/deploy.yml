@@ -1,0 +1,88 @@
+name: Deploy
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+env:
+  GCP_REGION: us-central1
+  REPO: gce-gpu-flux
+  API_IMAGE_NAME: api
+  WORKER_IMAGE_NAME: worker
+  CLOUD_RUN_SERVICE: flux-api
+  WORKER_INSTANCE: flux-gpu-worker
+  WORKER_ZONE: us-central1-a
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+
+      - name: Install test dependencies
+        run: pip install -r requirements-test.txt
+
+      - name: Run unit tests
+        run: pytest -q
+        env:
+          API_KEY: test-key
+          OUTPUT_BUCKET: test-bucket
+          GCP_PROJECT: test-project
+
+  deploy:
+    needs: test
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Authenticate to Google Cloud
+        uses: google-github-actions/auth@v2
+        with:
+          credentials_json: ${{ secrets.GCP_SA_KEY }}
+
+      - name: Set up Cloud SDK
+        uses: google-github-actions/setup-gcloud@v2
+        with:
+          project_id: ${{ secrets.GCP_PROJECT }}
+
+      - name: Configure Docker for Artifact Registry
+        run: gcloud auth configure-docker "${GCP_REGION}-docker.pkg.dev" --quiet
+
+      - name: Build and push images
+        id: build
+        run: |
+          REGISTRY="${GCP_REGION}-docker.pkg.dev/${{ secrets.GCP_PROJECT }}/${REPO}"
+          API_URI="${REGISTRY}/${API_IMAGE_NAME}"
+          WORKER_URI="${REGISTRY}/${WORKER_IMAGE_NAME}"
+          SHA="${GITHUB_SHA}"
+
+          docker build -f Dockerfile.api  -t "${API_URI}:${SHA}"    -t "${API_URI}:latest"    .
+          docker build -f Dockerfile.worker -t "${WORKER_URI}:${SHA}" -t "${WORKER_URI}:latest" .
+
+          docker push "${API_URI}:${SHA}";    docker push "${API_URI}:latest"
+          docker push "${WORKER_URI}:${SHA}"; docker push "${WORKER_URI}:latest"
+
+          echo "api_image=${API_URI}:${SHA}" >> "$GITHUB_OUTPUT"
+
+      - name: Deploy Cloud Run API
+        run: |
+          gcloud run deploy "${CLOUD_RUN_SERVICE}" \
+            --image "${{ steps.build.outputs.api_image }}" \
+            --region "${GCP_REGION}" \
+            --quiet
+
+      - name: Reset GPU worker to pull the new image
+        run: |
+          gcloud compute instances reset "${WORKER_INSTANCE}" \
+            --zone "${WORKER_ZONE}" \
+            --quiet

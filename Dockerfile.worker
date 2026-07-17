@@ -1,0 +1,16 @@
+FROM pytorch/pytorch:2.7.1-cuda12.8-cudnn9-runtime
+
+WORKDIR /app
+
+COPY requirements.txt .
+RUN pip install --no-cache-dir -r requirements.txt
+
+COPY common ./common
+COPY worker ./worker
+
+ENV MODEL_ID=black-forest-labs/FLUX.1-schnell
+ENV HF_HOME=/models/huggingface
+ENV TORCH_HOME=/models/torch
+ENV PYTHONUNBUFFERED=1
+
+CMD ["python", "-m", "worker.worker"]
