@@ -1,0 +1,1 @@
+# gce-generate-image
